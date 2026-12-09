@@ -841,7 +841,7 @@ async function initialize() {
     if (!caps.mlKem) {
       $('keyMode').value = 'ECDH-P256';
       $('keyMode').querySelector('option[value="ML-KEM-768"]').disabled = true;
-      setStatus('compatStatus','対応しています：AES-256-GCM・PBKDF2・P-256 ECDH。ML-KEM-768標準APIは未対応のため、P-256 ECDH互換方式を使用できます（耐量子ではありません）。外部通信は行いません。','success');
+      setStatus('compatStatus','対応しています：AES-256-GCM・PBKDF2・P-256 ECDH。ML-KEM-768標準APIは未対応のため、P-256 ECDH互換方式を使用できます。（耐量子ではありません。ご注意ください。）外部通信は行いません。','success');
     } else {
       $('keyMode').value = 'ML-KEM-768';
       setStatus('compatStatus','対応しています：ML-KEM-768・P-256 ECDH・AES-256-GCM。ML-KEM-768を使用できます。P-256互換方式も選択可能です。外部通信は行いません。','success');
