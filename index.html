@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none';">
+<meta name="referrer" content="no-referrer">
+<title>完全ローカル暗号化ツール — ML-KEM-768 + AES-GCM</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f9;--card:#fff;--text:#18212f;--muted:#5d6878;--line:#d8dee8;--accent:#2457c5;--warn:#fff4d4;--danger:#a12b2b;--ok:#176b43;--input:#fff;}
+@media(prefers-color-scheme:dark){:root{--bg:#10151d;--card:#18212b;--text:#eef3fb;--muted:#a8b4c4;--line:#344252;--accent:#8eafff;--warn:#3b321b;--danger:#ff8a8a;--ok:#76d6a6;--input:#101720}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Noto Sans JP",sans-serif}main,.gate{max-width:1020px;margin:24px auto;padding:0 16px 48px}h1{font-size:1.65rem;line-height:1.3;margin:0 0 10px}h2{font-size:1.12rem;margin:0 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}p{margin:8px 0 12px}.muted,.small{color:var(--muted);font-size:.91rem}.small{font-size:.84rem}section,.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 2px 9px #00000008}.gate{max-width:650px;margin:7vh auto}.gate .panel{margin:14px 0}label{display:block;font-weight:650;margin:10px 0 5px}input,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--input);color:var(--text);font:inherit}input[type=file]{padding:8px}textarea{min-height:90px;resize:vertical;font-family:ui-monospace,monospace;font-size:.9rem;overflow-wrap:anywhere}textarea.plain{font-family:inherit}button{font:inherit;font-weight:650;border:1px solid var(--accent);border-radius:8px;padding:9px 14px;background:var(--accent);color:white;cursor:pointer;margin:6px 6px 4px 0}button.secondary{background:transparent;color:var(--text);border-color:var(--line)}button.danger{background:var(--danger);border-color:var(--danger)}button:disabled{opacity:.5;cursor:not-allowed}.row{display:flex;gap:16px}.col{flex:1;min-width:0}.toolbar{display:flex;gap:7px;flex-wrap:wrap;align-items:center}.notice{background:var(--warn);border:1px solid var(--line);border-radius:9px;padding:12px}.status{min-height:1.5em;white-space:pre-wrap;overflow-wrap:anywhere}.status.error{color:var(--danger)}.status.success{color:var(--ok)}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 9px;font-size:.8rem;color:var(--muted)}.hidden,[hidden]{display:none!important}.gate-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.actions{margin-top:12px}.divider{height:1px;background:var(--line);margin:16px 0}.footer{border-top:1px solid var(--line);margin-top:24px;padding-top:14px;color:var(--muted);font-size:.85rem}dialog{max-width:min(560px,calc(100% - 28px));width:100%;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);padding:20px}dialog::backdrop{background:#0009}.right{display:flex;justify-content:flex-end;gap:8px}.mono{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+@media(max-width:700px){.row,.gate-grid{display:block}.col{margin-bottom:10px}main{margin:14px auto;padding:0 12px 36px}section,.panel{padding:14px}h1{font-size:1.4rem}}
+</style>
+</head>
+<body>
+<div id="gate" class="gate">
+  <h1>ML-KEM-768 + AES-256-GCM</h1>
+  <p class="muted">完全ローカル版 — このHTMLファイルだけで動作します。インターネット通信・CDN・外部JavaScriptは使用しません。</p>
+  <div class="notice">
+    <strong>保存について</strong><br>
+    入力内容はこのタブ内でパスワード暗号化して一時保持します。ブラウザを閉じても残すには、アプリ内の「暗号化保管庫をダウンロード」でJSONファイルを保存してください。localStorageには依存しません。
+  </div>
+  <div id="compatPanel" class="panel">
+    <h2>ブラウザの暗号機能を確認中</h2>
+    <p id="compatStatus" class="status">Web Crypto APIとML-KEM-768の動作を確認しています…</p>
+  </div>
+  <div id="firstUsePanel" class="panel" hidden>
+    <h2>新しい保管庫を作成</h2>
+    <p class="muted">パスワードから暗号鍵を導出し、保管庫データをAES-256-GCMで暗号化します。長く予測しにくいパスワードを使用してください（16文字以上を推奨）。</p>
+    <label for="newPassword">保管庫パスワード</label>
+    <input id="newPassword" type="password" autocomplete="new-password">
+    <label for="newPasswordConfirm">パスワード（確認）</label>
+    <input id="newPasswordConfirm" type="password" autocomplete="new-password">
+    <button id="createVaultButton" type="button" disabled>新しい保管庫を作成</button>
+  </div>
+  <div id="openPanel" class="panel" hidden>
+    <h2>暗号化保管庫を開く</h2>
+    <label for="vaultFile">保管庫ファイル（JSON）</label>
+    <input id="vaultFile" type="file" accept=".json,application/json">
+    <label for="openPassword">保管庫パスワード</label>
+    <input id="openPassword" type="password" autocomplete="current-password">
+    <button id="openVaultButton" type="button" disabled>保管庫を開く</button>
+  </div>
+  <div id="resumePanel" class="panel" hidden>
+    <h2>ロック解除</h2>
+    <p class="muted">このタブ内に一時保管されている暗号化データを復号します。</p>
+    <label for="unlockPassword">保管庫パスワード</label>
+    <input id="unlockPassword" type="password" autocomplete="current-password">
+    <button id="unlockButton" type="button">ロック解除</button>
+  </div>
+  <p id="gateStatus" class="status" role="status" aria-live="polite"></p>
+</div>
+
+<main id="app" hidden>
+  <h1>ML-KEM-768 + AES-256-GCM 暗号化・復号ツール</h1>
+  <p class="notice">暗号処理はChrome内で実行します。実行時の外部通信はありません。暗号化前の文章と復号結果は保管庫に自動保存しません。受信者の公開鍵は、フィンガープリントを別の信頼できる経路で照合してから使用してください。</p>
+  <div class="toolbar">
+    <button id="saveVaultButton" type="button">暗号化保管庫をダウンロード</button>
+    <label class="pill" for="importFile">暗号化保管庫を読み込む</label>
+    <input id="importFile" type="file" accept=".json,application/json" hidden>
+    <button id="lockButton" type="button" class="secondary">今すぐロック</button>
+  </div>
+  <p id="saveStatus" class="status" role="status" aria-live="polite">保管庫はこのタブ内に暗号化して保持されています。端末に残すにはダウンロードしてください。</p>
+  <p id="activityStatus" class="small">自動ロック：5分間操作がないとロックします。</p>
+
+  <section>
+    <h2>1. 鍵ペア生成（ML-KEM-768）</h2>
+    <button id="generateButton" type="button">新しい鍵ペアを生成</button>
+    <div class="row">
+      <div class="col">
+        <label for="publicKey">公開鍵（Base64 / 1184バイト）</label>
+        <textarea id="publicKey" spellcheck="false" autocomplete="off" placeholder="公開鍵"></textarea>
+        <label for="publicFingerprint">自分の公開鍵フィンガープリント（SHA-256）</label>
+        <input id="publicFingerprint" readonly>
+      </div>
+      <div class="col">
+        <label for="secretKey">秘密鍵シード（Base64 / 64バイト）</label>
+        <textarea id="secretKey" spellcheck="false" autocomplete="off" placeholder="秘密鍵シード"></textarea>
+      </div>
+    </div>
+    <p class="small">秘密鍵シードは秘密情報です。共有しないでください。保管庫ファイルも必ずパスワードで保護し、他人に渡さないでください。</p>
+    <p id="keyStatus" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2>2. 暗号化（受信者の公開鍵 + AES-256-GCM）</h2>
+    <label for="encPublicKey">受信者の公開鍵（Base64）</label>
+    <textarea id="encPublicKey" spellcheck="false" autocomplete="off" placeholder="受信者の公開鍵を貼り付け"></textarea>
+    <label for="encFingerprint">入力された公開鍵のフィンガープリント（SHA-256）</label>
+    <input id="encFingerprint" readonly>
+    <label for="expectedFingerprint">別経路で確認した受信者のフィンガープリント（64桁の16進数）</label>
+    <input id="expectedFingerprint" spellcheck="false" autocomplete="off" placeholder="例：64桁のSHA-256フィンガープリント">
+    <p class="small">公開鍵とフィンガープリントを同じ不確かな経路から受け取っても、すり替え対策にはなりません。</p>
+    <label for="plainText">暗号化する文章（保管庫には保存されません）</label>
+    <textarea id="plainText" class="plain" placeholder="暗号化する文章"></textarea>
+    <button id="encryptButton" type="button">暗号化する</button>
+    <label for="envelope">暗号パッケージ（JSON）</label>
+    <textarea id="envelope" spellcheck="false" autocomplete="off" placeholder="暗号化後のパッケージ"></textarea>
+    <p id="encStatus" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2>3. 復号（秘密鍵シード + AES-256-GCM）</h2>
+    <label for="decSecretKey">秘密鍵シード（Base64 / 64バイト）</label>
+    <textarea id="decSecretKey" spellcheck="false" autocomplete="off" placeholder="受信者の秘密鍵シード"></textarea>
+    <label for="decEnvelope">暗号パッケージ（JSON）</label>
+    <textarea id="decEnvelope" spellcheck="false" autocomplete="off" placeholder="JSONを貼り付け"></textarea>
+    <button id="decryptButton" type="button">復号する</button>
+    <label for="decrypted">復号結果（保管庫には保存されません）</label>
+    <textarea id="decrypted" class="plain" readonly></textarea>
+    <p id="decStatus" class="status" role="status" aria-live="polite"></p>
+  </section>
+  <p class="footer">セキュリティ上の注意：ML-KEMは鍵カプセル化方式であり、送信者の本人確認や電子署名を提供しません。公開鍵の指紋照合は受信者公開鍵のすり替え対策です。JavaScript実装／ブラウザ環境に対する独立監査を受けた製品ではありません。重要データへの本格運用前に専門家によるレビューを受けてください。</p>
+</main>
+
+<dialog id="importDialog">
+  <h2>暗号化保管庫の読み込み</h2>
+  <p class="muted">選択した保管庫のパスワードを入力してください。読み込むと現在タブ内の保管庫データを置き換えます。</p>
+  <label for="importPassword">保管庫パスワード</label>
+  <input id="importPassword" type="password" autocomplete="current-password">
+  <p id="importStatus" class="status" role="status" aria-live="polite"></p>
+  <div class="right">
+    <button id="cancelImportButton" type="button" class="secondary">キャンセル</button>
+    <button id="confirmImportButton" type="button">読み込む</button>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+
+// このHTMLは外部ライブラリ・CDN・fetch・XHR・WebSocketを使用しません。
+// ML-KEM-768はChromeのWeb Crypto APIが実装しているネイティブ機能を使用します。
+const $ = (id) => document.getElementById(id);
+const te = new TextEncoder();
+const td = new TextDecoder('utf-8', { fatal: true });
+const ALGORITHM = 'ML-KEM-768';
+const ENVELOPE_V1 = 'ML-KEM-768+A256GCM-v1';
+const ENVELOPE_V2 = 'ML-KEM-768+A256GCM-v2';
+const VAULT_FORMAT = 'LOCAL-ENCRYPTED-VAULT';
+const VAULT_VERSION = 1;
+const PBKDF2_ITERATIONS = 600000;
+const IDLE_MS = 5 * 60 * 1000;
+const MAX_MESSAGE_BYTES = 1024 * 1024;
+const MAX_ENVELOPE_CHARS = 5 * 1024 * 1024;
+const MAX_VAULT_FILE_BYTES = 9 * 1024 * 1024;
+const SAVED_IDS = ['publicKey','secretKey','encPublicKey','envelope','decSecretKey','decEnvelope'];
+const VAULT_AAD = te.encode('local-offline-encryption-tool|vault|v1');
+const HKDF_INFO_V2 = te.encode('local-encryption-tool|ML-KEM-768|AES-256-GCM|v2');
+
+let cryptoReady = false;
+let unlocked = false;
+let activeVaultKey = null;
+let activeVaultSalt = null;
+let sessionRecord = null;       // 暗号化済みセッションデータのみ保持
+let sessionRecordQueue = Promise.resolve();
+let saveDebounce = null;
+let idleTimer = null;
+let selectedImportFile = null;
+let fingerprintRevision = 0;
+let changeRevision = 0;
+let downloadedRevision = -1;
+
+function setStatus(id, message, type = '') {
+  const el = $(id);
+  el.textContent = message;
+  el.classList.remove('error','success');
+  if (type) el.classList.add(type);
+}
+function toB64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+function fromB64(value, label, expectedLength = null, maxLength = 6 * 1024 * 1024) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > Math.ceil(maxLength * 4 / 3) + 8) throw new Error(`${label}のサイズが不正です。`);
+  const normalized = value.replace(/\s/g, '');
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(normalized)) throw new Error(`${label}が正しいBase64形式ではありません。`);
+  let raw;
+  try { raw = atob(normalized); } catch { throw new Error(`${label}を読み取れません。`); }
+  if (raw.length > maxLength) throw new Error(`${label}が大きすぎます。`);
+  if (expectedLength !== null && raw.length !== expectedLength) throw new Error(`${label}は${expectedLength}バイト必要です（現在${raw.length}バイト）。`);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2,'0')).join(''); }
+function normalizeFingerprint(value) { return String(value || '').toLowerCase().replace(/[\s:]/g,''); }
+async function fingerprintBytes(publicBytes) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', publicBytes));
+  return hex(hash);
+}
+async function fingerprintText(value) {
+  const bytes = fromB64(value.trim(), '公開鍵', 1184, 1184);
+  try { return await fingerprintBytes(bytes); } finally { bytes.fill(0); }
+}
+function requireOpen() {
+  if (!unlocked || !activeVaultKey || !activeVaultSalt) throw new Error('保管庫がロックされています。');
+}
+function readSavedState() {
+  const state = {};
+  for (const id of SAVED_IDS) state[id] = $(id).value;
+  return validateState(state);
+}
+function validateState(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('保管庫データの形式が不正です。');
+  const clean = {};
+  for (const id of SAVED_IDS) {
+    const v = Object.prototype.hasOwnProperty.call(state,id) ? state[id] : '';
+    if (typeof v !== 'string') throw new Error(`保存データ ${id} の型が不正です。`);
+    if (v.length > 3 * 1024 * 1024) throw new Error(`保存データ ${id} が大きすぎます。`);
+    clean[id] = v;
+  }
+  return clean;
+}
+function fillSavedState(state) {
+  const clean = validateState(state);
+  for (const id of SAVED_IDS) $(id).value = clean[id];
+  $('plainText').value = '';
+  $('decrypted').value = '';
+  $('expectedFingerprint').value = '';
+}
+function clearAllFields() {
+  for (const id of [...SAVED_IDS,'plainText','decrypted','expectedFingerprint','publicFingerprint','encFingerprint']) {
+    if ($(id)) $(id).value = '';
+  }
+}
+
+async function derivePasswordKey(password, salt, iterations = PBKDF2_ITERATIONS) {
+  if (typeof password !== 'string' || password.length < 1) throw new Error('パスワードを入力してください。');
+  const material = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name:'PBKDF2', salt, iterations, hash:'SHA-256' },
+    material,
+    { name:'AES-GCM', length:256 },
+    false,
+    ['encrypt','decrypt'],
+  );
+}
+async function encryptVaultState(state, key, salt) {
+  const plain = te.encode(JSON.stringify(validateState(state)));
+  if (plain.length > 6 * 1024 * 1024) { plain.fill(0); throw new Error('保管庫データが大きすぎます。'); }
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  try {
+    const encrypted = await crypto.subtle.encrypt({ name:'AES-GCM', iv, additionalData:VAULT_AAD, tagLength:128 }, key, plain);
+    return JSON.stringify({
+      format: VAULT_FORMAT,
+      version: VAULT_VERSION,
+      kdf: 'PBKDF2-SHA256',
+      iterations: PBKDF2_ITERATIONS,
+      salt: toB64(salt),
+      iv: toB64(iv),
+      data: toB64(new Uint8Array(encrypted)),
+    }, null, 2);
+  } finally { plain.fill(0); }
+}
+function parseVaultRecord(raw) {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_VAULT_FILE_BYTES) throw new Error('保管庫ファイルが空、またはサイズ上限を超えています。');
+  let record;
+  try { record = JSON.parse(raw); } catch { throw new Error('保管庫ファイルのJSONを読み取れません。'); }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('保管庫ファイルの形式が不正です。');
+  if (record.format !== VAULT_FORMAT || record.version !== VAULT_VERSION || record.kdf !== 'PBKDF2-SHA256' || record.iterations !== PBKDF2_ITERATIONS) {
+    throw new Error('未対応の保管庫形式です。この完全ローカル版で作成したファイルを選んでください。');
+  }
+  const salt = fromB64(record.salt,'保管庫salt',16,16);
+  const iv = fromB64(record.iv,'保管庫nonce',12,12);
+  const data = fromB64(record.data,'保管庫暗号文',null,6*1024*1024);
+  if (data.length < 16) throw new Error('保管庫暗号文が短すぎます。');
+  return { salt, iv, data };
+}
+async function decryptVaultRecord(raw, password) {
+  const record = parseVaultRecord(raw);
+  const key = await derivePasswordKey(password, record.salt, PBKDF2_ITERATIONS);
+  let plainBuffer;
+  try {
+    plainBuffer = await crypto.subtle.decrypt({ name:'AES-GCM', iv:record.iv, additionalData:VAULT_AAD, tagLength:128 }, key, record.data);
+    const plain = new Uint8Array(plainBuffer);
+    let parsed;
+    try { parsed = JSON.parse(td.decode(plain)); } finally { plain.fill(0); }
+    return { state:validateState(parsed), key, salt:record.salt };
+  } finally { if (plainBuffer) new Uint8Array(plainBuffer).fill(0); }
+}
+
+async function flushSessionSave() {
+  if (!unlocked) return;
+  if (saveDebounce !== null) { clearTimeout(saveDebounce); saveDebounce = null; }
+  sessionRecordQueue = sessionRecordQueue.catch(() => undefined).then(async () => {
+    if (!unlocked || !activeVaultKey || !activeVaultSalt) return;
+    sessionRecord = await encryptVaultState(readSavedState(), activeVaultKey, activeVaultSalt);
+  });
+  await sessionRecordQueue;
+}
+function scheduleSessionSave() {
+  if (!unlocked) return;
+  changeRevision++;
+  setStatus('saveStatus','変更を暗号化してこのタブ内に一時保存しています。端末に残すには保管庫をダウンロードしてください。');
+  if (saveDebounce !== null) clearTimeout(saveDebounce);
+  saveDebounce = setTimeout(() => {
+    sessionRecordQueue = sessionRecordQueue.catch(() => undefined).then(async () => {
+      if (!unlocked || !activeVaultKey || !activeVaultSalt) return;
+      sessionRecord = await encryptVaultState(readSavedState(), activeVaultKey, activeVaultSalt);
+    }).catch(error => setStatus('saveStatus',`セッション保存に失敗しました：${error.message}`,'error'));
+    saveDebounce = null;
+  }, 350);
+}
+function downloadJson(filename, json) {
+  const blob = new Blob([json], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.style.display = 'none';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+async function saveVaultFile() {
+  try {
+    requireOpen();
+    await flushSessionSave();
+    if (!sessionRecord) throw new Error('保存する保管庫データがありません。');
+    downloadJson('local-encrypted-vault.json', sessionRecord);
+    downloadedRevision = changeRevision;
+    setStatus('saveStatus','暗号化保管庫をダウンロードしました。保管庫ファイル自体も大切に保管してください。','success');
+  } catch(error) { setStatus('saveStatus',`保存に失敗しました：${error.message}`,'error'); }
+}
+
+async function runCryptoSelfTest() {
+  if (!globalThis.isSecureContext) throw new Error('このファイルを安全なコンテキストとして実行できません。ChromeでローカルHTMLを開いているか確認してください。');
+  if (!globalThis.crypto || !crypto.subtle) throw new Error('このブラウザではWeb Crypto APIを利用できません。');
+  const required = ['generateKey','importKey','exportKey','encapsulateKey','decapsulateKey','deriveKey','encrypt','decrypt'];
+  for (const name of required) if (typeof crypto.subtle[name] !== 'function') throw new Error(`このChromeはWeb Crypto APIの ${name} に未対応です。Chromeを更新してください。`);
+  let pair;
+  try {
+    pair = await crypto.subtle.generateKey(ALGORITHM, true, ['encapsulateKey','decapsulateKey']);
+    const pub = new Uint8Array(await crypto.subtle.exportKey('raw-public', pair.publicKey));
+    const seed = new Uint8Array(await crypto.subtle.exportKey('raw-seed', pair.privateKey));
+    if (pub.length !== 1184 || seed.length !== 64) throw new Error('ML-KEM-768の鍵サイズが想定と異なります。');
+    const {sharedKey: senderKey, ciphertext} = await crypto.subtle.encapsulateKey(ALGORITHM, pair.publicKey, 'AES-GCM', false, ['encrypt']);
+    const receiverKey = await crypto.subtle.decapsulateKey(ALGORITHM, pair.privateKey, ciphertext, 'AES-GCM', false, ['decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const testData = te.encode('local offline ML-KEM self-test');
+    const enc = await crypto.subtle.encrypt({name:'AES-GCM',iv}, senderKey, testData);
+    const dec = await crypto.subtle.decrypt({name:'AES-GCM',iv}, receiverKey, enc);
+    const okay = td.decode(dec) === 'local offline ML-KEM self-test';
+    pub.fill(0); seed.fill(0); testData.fill(0); new Uint8Array(dec).fill(0);
+    if (!okay) throw new Error('ML-KEM-768の往復テストに失敗しました。');
+  } catch (error) {
+    if (error && error.name === 'NotSupportedError') throw new Error('このChromeではML-KEM-768のネイティブAPIが有効ではありません。Chromeの更新状況を確認してください。');
+    throw error;
+  }
+  return true;
+}
+
+function showGate(mode, message = '') {
+  $('gate').hidden = false;
+  $('app').hidden = true;
+  $('firstUsePanel').hidden = mode !== 'create';
+  $('openPanel').hidden = mode !== 'open';
+  $('resumePanel').hidden = mode !== 'unlock';
+  setStatus('gateStatus',message);
+  if (mode === 'create') $('newPassword').focus();
+  if (mode === 'open') $('vaultFile').focus();
+  if (mode === 'unlock') $('unlockPassword').focus();
+}
+function startApp(state) {
+  fillSavedState(state);
+  unlocked = true;
+  $('gate').hidden = true;
+  $('app').hidden = false;
+  setStatus('saveStatus','保管庫はこのタブ内で暗号化されています。端末に残すには「暗号化保管庫をダウンロード」を押してください。');
+  updateFingerprints();
+  resetIdleTimer();
+}
+async function createNewVault() {
+  const password = $('newPassword').value;
+  const confirm = $('newPasswordConfirm').value;
+  if ([...password].length < 16) throw new Error('パスワードは16文字以上を推奨します。');
+  if (password !== confirm) throw new Error('確認用パスワードが一致しません。');
+  activeVaultSalt = crypto.getRandomValues(new Uint8Array(16));
+  activeVaultKey = await derivePasswordKey(password, activeVaultSalt);
+  sessionRecord = await encryptVaultState(Object.fromEntries(SAVED_IDS.map(id => [id,''])), activeVaultKey, activeVaultSalt);
+  $('newPassword').value = ''; $('newPasswordConfirm').value = '';
+  changeRevision = 1; downloadedRevision = -1;
+  startApp(Object.fromEntries(SAVED_IDS.map(id => [id,''])));
+}
+async function openVaultFile() {
+  const file = $('vaultFile').files?.[0];
+  if (!file) throw new Error('保管庫ファイルを選択してください。');
+  if (file.size <= 0 || file.size > MAX_VAULT_FILE_BYTES) throw new Error('ファイルサイズが不正です。');
+  const password = $('openPassword').value;
+  const raw = await file.text();
+  const decrypted = await decryptVaultRecord(raw, password);
+  activeVaultKey = decrypted.key;
+  activeVaultSalt = decrypted.salt;
+  sessionRecord = raw;
+  changeRevision = 0; downloadedRevision = 0;
+  $('openPassword').value = ''; $('vaultFile').value = '';
+  startApp(decrypted.state);
+}
+async function unlockSession() {
+  if (!sessionRecord) throw new Error('このタブ内に解除できる保管庫がありません。保管庫ファイルを開いてください。');
+  const password = $('unlockPassword').value;
+  const decrypted = await decryptVaultRecord(sessionRecord, password);
+  activeVaultKey = decrypted.key;
+  activeVaultSalt = decrypted.salt;
+  $('unlockPassword').value = '';
+  startApp(decrypted.state);
+}
+async function lockApp(automatic = false) {
+  if (!unlocked) return;
+  try { await flushSessionSave(); }
+  catch(error) { setStatus('saveStatus',`ロック前の暗号化保存に失敗しました：${error.message}`,'error'); return; }
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
+  unlocked = false;
+  activeVaultKey = null;
+  activeVaultSalt = null;
+  clearAllFields();
+  showGate('unlock',automatic ? '操作が5分間なかったためロックしました。このタブを閉じると未ダウンロードのデータは失われます。' : '手動でロックしました。');
+}
+function resetIdleTimer() {
+  if (idleTimer) clearTimeout(idleTimer);
+  if (!unlocked) return;
+  $('activityStatus').textContent = '自動ロック：5分間操作がないとロックします。未保存データはこのタブ内の暗号化状態に保持されます。';
+  idleTimer = setTimeout(() => lockApp(true), IDLE_MS);
+}
+function registerActivity() { if (unlocked) resetIdleTimer(); }
+
+async function generateKeys() {
+  try {
+    requireOpen(); setStatus('keyStatus','ML-KEM-768の鍵ペアを生成しています…');
+    const pair = await crypto.subtle.generateKey(ALGORITHM, true, ['encapsulateKey','decapsulateKey']);
+    const publicBytes = new Uint8Array(await crypto.subtle.exportKey('raw-public', pair.publicKey));
+    const seedBytes = new Uint8Array(await crypto.subtle.exportKey('raw-seed', pair.privateKey));
+    if (publicBytes.length !== 1184 || seedBytes.length !== 64) throw new Error('鍵サイズが想定と異なります。');
+    const publicText = toB64(publicBytes);
+    const secretText = toB64(seedBytes);
+    publicBytes.fill(0); seedBytes.fill(0);
+    $('publicKey').value = publicText;
+    $('secretKey').value = secretText;
+    $('encPublicKey').value = publicText;
+    $('decSecretKey').value = secretText;
+    $('expectedFingerprint').value = '';
+    await updateFingerprints();
+    setStatus('keyStatus','鍵ペアを生成しました。秘密鍵シードは64バイトです。','success');
+    scheduleSessionSave();
+  } catch(error) { setStatus('keyStatus',`鍵生成に失敗しました：${error.message}`,'error'); }
+}
+async function updateFingerprints() {
+  const rev = ++fingerprintRevision;
+  const publicValue = $('publicKey').value.trim();
+  const encValue = $('encPublicKey').value.trim();
+  $('publicFingerprint').value = '';
+  $('encFingerprint').value = '';
+  if (publicValue) {
+    try { const fp = await fingerprintText(publicValue); if (rev === fingerprintRevision) $('publicFingerprint').value = fp; }
+    catch { /* 入力途中は空欄のまま */ }
+  }
+  if (encValue) {
+    try { const fp = await fingerprintText(encValue); if (rev === fingerprintRevision) $('encFingerprint').value = fp; }
+    catch { /* 入力途中は空欄のまま */ }
+  }
+}
+
+function parseEnvelope(text) {
+  if (typeof text !== 'string' || !text.length || text.length > MAX_ENVELOPE_CHARS) throw new Error('暗号パッケージが空、またはサイズ上限を超えています。');
+  let pkg;
+  try { pkg = JSON.parse(text); } catch { throw new Error('暗号パッケージのJSONを読み取れません。'); }
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw new Error('暗号パッケージの形式が不正です。');
+  if (pkg.format !== ENVELOPE_V1 && pkg.format !== ENVELOPE_V2) throw new Error('未対応の暗号パッケージ形式です。');
+  const kemCiphertext = fromB64(pkg.kemCiphertext,'KEM暗号文',1088,1088);
+  const nonce = fromB64(pkg.nonce,'nonce',12,12);
+  const ciphertext = fromB64(pkg.ciphertext,'AES-GCM暗号文',null,MAX_MESSAGE_BYTES+16);
+  if (ciphertext.length < 16) throw new Error('AES-GCM暗号文が短すぎます。');
+  let keySalt = null;
+  if (pkg.format === ENVELOPE_V2) {
+    keySalt = fromB64(pkg.keySalt,'鍵導出salt',16,16);
+    if (typeof pkg.recipientFingerprint !== 'string' || !/^[0-9a-f]{64}$/i.test(pkg.recipientFingerprint)) throw new Error('受信者フィンガープリントが不正です。');
+  }
+  return {pkg,kemCiphertext,nonce,ciphertext,keySalt};
+}
+async function encryptMessage() {
+  let publicBytes, plainBytes;
+  try {
+    requireOpen();
+    $('envelope').value = '';
+    setStatus('encStatus','暗号化しています…');
+    publicBytes = fromB64($('encPublicKey').value.trim(),'受信者の公開鍵',1184,1184);
+    const actualFp = await fingerprintBytes(publicBytes);
+    const expectedFp = normalizeFingerprint($('expectedFingerprint').value);
+    if (!/^[0-9a-f]{64}$/.test(expectedFp)) throw new Error('確認済みフィンガープリントを64桁の16進数で入力してください。');
+    if (actualFp !== expectedFp) throw new Error('公開鍵のフィンガープリントが一致しません。別経路で受け取った値を確認してください。');
+    plainBytes = te.encode($('plainText').value);
+    if (plainBytes.length > MAX_MESSAGE_BYTES) throw new Error('文章は1MiB以下にしてください。');
+    const publicKey = await crypto.subtle.importKey('raw-public',publicBytes,ALGORITHM,false,['encapsulateKey']);
+    // v1形式は元のHTMLとのメッセージ互換性を優先し、ML-KEM共有秘密をAES-GCM鍵として直接使用します。
+    const {sharedKey,ciphertext:kemCiphertext} = await crypto.subtle.encapsulateKey(ALGORITHM,publicKey,'AES-GCM',false,['encrypt']);
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,tagLength:128},sharedKey,plainBytes);
+    $('envelope').value = JSON.stringify({
+      format:ENVELOPE_V1,
+      kemCiphertext:toB64(new Uint8Array(kemCiphertext)),
+      nonce:toB64(nonce),
+      ciphertext:toB64(new Uint8Array(cipher)),
+    },null,2);
+    setStatus('encStatus','暗号化しました。元のHTML版と同じv1パッケージ形式です。','success');
+    scheduleSessionSave();
+  } catch(error) { setStatus('encStatus',`暗号化に失敗しました：${error.message}`,'error'); }
+  finally { publicBytes?.fill(0); plainBytes?.fill(0); }
+}
+async function decryptMessage() {
+  let secretSeed, plainBuffer;
+  try {
+    requireOpen(); $('decrypted').value = ''; setStatus('decStatus','復号しています…');
+    const parsed = parseEnvelope($('decEnvelope').value);
+    secretSeed = fromB64($('decSecretKey').value.trim(),'秘密鍵シード',64,64);
+    const privateKey = await crypto.subtle.importKey('raw-seed',secretSeed,ALGORITHM,false,['decapsulateKey']);
+    let aesKey;
+    let algorithm;
+    if (parsed.pkg.format === ENVELOPE_V1) {
+      // 元のHTML版と同じ共有秘密→AES-GCM鍵の互換経路
+      aesKey = await crypto.subtle.decapsulateKey(ALGORITHM,privateKey,parsed.kemCiphertext,'AES-GCM',false,['decrypt']);
+      algorithm = {name:'AES-GCM',iv:parsed.nonce,tagLength:128};
+    } else {
+      // 前回のセキュリティ強化版で使ったv2のHKDF/AAD形式も受け付けます。
+      const hkdfKey = await crypto.subtle.decapsulateKey(ALGORITHM,privateKey,parsed.kemCiphertext,'HKDF',false,['deriveKey']);
+      aesKey = await crypto.subtle.deriveKey(
+        {name:'HKDF',hash:'SHA-256',salt:parsed.keySalt,info:HKDF_INFO_V2},
+        hkdfKey,{name:'AES-GCM',length:256},false,['decrypt'],
+      );
+      algorithm = {name:'AES-GCM',iv:parsed.nonce,additionalData:te.encode(`${ENVELOPE_V2}|${parsed.pkg.recipientFingerprint.toLowerCase()}`),tagLength:128};
+    }
+    plainBuffer = await crypto.subtle.decrypt(algorithm,aesKey,parsed.ciphertext);
+    const bytes = new Uint8Array(plainBuffer);
+    $('decrypted').value = td.decode(bytes);
+    bytes.fill(0);
+    setStatus('decStatus','復号に成功しました。復号結果は保管庫に保存されません。','success');
+  } catch(error) {
+    const message = error?.name === 'OperationError' ? '復号に失敗しました。秘密鍵、パッケージ、またはパスワード（該当する場合）を確認してください。' : error.message;
+    setStatus('decStatus',message,'error');
+  } finally { secretSeed?.fill(0); if (plainBuffer) new Uint8Array(plainBuffer).fill(0); }
+}
+
+async function importBackupFile(file, password) {
+  if (!(file instanceof File) || file.size <= 0 || file.size > MAX_VAULT_FILE_BYTES) throw new Error('保管庫ファイルのサイズが不正です。');
+  const raw = await file.text();
+  const decrypted = await decryptVaultRecord(raw,password);
+  // バックアップ側パスワードで現在のタブの保管庫鍵を置き換えない。
+  fillSavedState(decrypted.state);
+  scheduleSessionSave();
+  await updateFingerprints();
+}
+
+$('createVaultButton').addEventListener('click', async () => {
+  $('createVaultButton').disabled = true;
+  try { await createNewVault(); } catch(error) { setStatus('gateStatus',error.message,'error'); }
+  finally { $('createVaultButton').disabled = false; }
+});
+$('openVaultButton').addEventListener('click', async () => {
+  $('openVaultButton').disabled = true;
+  try { await openVaultFile(); } catch(error) { setStatus('gateStatus',error?.name==='OperationError'?'パスワードが違うか、保管庫ファイルが破損しています。':error.message,'error'); }
+  finally { $('openVaultButton').disabled = false; }
+});
+$('unlockButton').addEventListener('click', async () => {
+  $('unlockButton').disabled = true;
+  try { await unlockSession(); } catch(error) { setStatus('gateStatus',error?.name==='OperationError'?'パスワードが違うか、セッションデータが破損しています。':error.message,'error'); }
+  finally { $('unlockButton').disabled = false; }
+});
+$('saveVaultButton').addEventListener('click',saveVaultFile);
+$('lockButton').addEventListener('click',() => lockApp(false));
+$('generateButton').addEventListener('click',generateKeys);
+$('encryptButton').addEventListener('click',encryptMessage);
+$('decryptButton').addEventListener('click',decryptMessage);
+$('publicKey').addEventListener('input',() => { scheduleSessionSave(); updateFingerprints(); });
+$('encPublicKey').addEventListener('input',() => { scheduleSessionSave(); updateFingerprints(); });
+for (const id of SAVED_IDS) {
+  if (id === 'publicKey' || id === 'encPublicKey') continue;
+  $(id).addEventListener('input',scheduleSessionSave);
+}
+$('importFile').addEventListener('change',event => {
+  const file = event.target.files?.[0]; event.target.value = '';
+  if (!file) return;
+  selectedImportFile = file;
+  $('importPassword').value = '';
+  setStatus('importStatus','');
+  $('importDialog').showModal();
+  $('importPassword').focus();
+});
+$('cancelImportButton').addEventListener('click',() => { selectedImportFile = null; $('importDialog').close(); });
+$('confirmImportButton').addEventListener('click',async () => {
+  if (!selectedImportFile) return;
+  $('confirmImportButton').disabled = true;
+  try {
+    await importBackupFile(selectedImportFile,$('importPassword').value);
+    $('importDialog').close(); selectedImportFile = null; $('importPassword').value = '';
+    setStatus('saveStatus','暗号化保管庫を読み込みました。現在の保管庫パスワードでタブ内に再暗号化しています。端末に残すにはダウンロードしてください。','success');
+  } catch(error) {
+    setStatus('importStatus',error?.name==='OperationError'?'パスワードが違うか、保管庫ファイルが破損しています。':error.message,'error');
+  } finally { $('confirmImportButton').disabled = false; }
+});
+
+['pointerdown','keydown','touchstart'].forEach(type => document.addEventListener(type,registerActivity,{passive:true}));
+window.addEventListener('beforeunload',event => {
+  if (unlocked && changeRevision !== downloadedRevision) {
+    event.preventDefault(); event.returnValue = '';
+  }
+});
+
+async function initialize() {
+  try {
+    setStatus('compatStatus','ChromeのWeb Crypto APIでML-KEM-768の鍵生成・暗号化・復号を実際にテストしています…');
+    await runCryptoSelfTest();
+    cryptoReady = true;
+    $('createVaultButton').disabled = false;
+    $('openVaultButton').disabled = false;
+    $('firstUsePanel').hidden = false;
+    $('openPanel').hidden = false;
+    setStatus('compatStatus','対応しています。ML-KEM-768の往復テストに成功しました。このページから外部通信は行いません。','success');
+    setTimeout(() => $('newPassword').focus(),50);
+  } catch(error) {
+    cryptoReady = false;
+    setStatus('compatStatus',`この端末では必要な暗号APIを確認できませんでした。暗号処理は停止しています。\n${error.message}`,'error');
+    $('firstUsePanel').hidden = true; $('openPanel').hidden = true;
+  }
+}
+initialize();
+</script>
+</body>
+</html>
