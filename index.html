@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-08snauiytG3qbbZW8As4l5kFGCoLVcxfOI5lllNlaMI='; style-src 'sha256-+fFR5NAEBcUnm7hwkWCzyVCbwrCScSKLiz3vviBG9F0='; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-LoplZ3kSJoohU3Bz37poPeHcVtGUAB1UMpfqP7CHoVI='; style-src 'sha256-+fFR5NAEBcUnm7hwkWCzyVCbwrCScSKLiz3vviBG9F0='; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none';">
 <meta name="referrer" content="no-referrer">
 <title>完全ローカル暗号化ツール — ML-KEM-768 / P-256 ECDH + AES-GCM</title>
 <style>
@@ -269,16 +269,52 @@ function clearAllFields() {
   }
 }
 
+// JavaScriptから直接扱えるバイト列を可能な範囲で上書きする。
+// 文字列、CryptoKey内部、ブラウザ内部のコピーまで消去できる保証はない。
+function wipeBytes(value) {
+  try {
+    if (value instanceof ArrayBuffer) {
+      new Uint8Array(value).fill(0);
+      return;
+    }
+    if (ArrayBuffer.isView(value)) {
+      new Uint8Array(
+        value.buffer,
+        value.byteOffset,
+        value.byteLength
+      ).fill(0);
+    }
+  } catch {
+    // detached bufferなど、上書きできない場合がある
+  }
+}
+
 async function derivePasswordKey(password, salt, iterations = PBKDF2_ITERATIONS) {
-  if (typeof password !== 'string' || password.length < 1) throw new Error('パスワードを入力してください。');
-  const material = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name:'PBKDF2', salt, iterations, hash:'SHA-256' },
-    material,
-    { name:'AES-GCM', length:256 },
-    false,
-    ['encrypt','decrypt'],
-  );
+  if (typeof password !== 'string' || password.length < 1) {
+    throw new Error('パスワードを入力してください。');
+  }
+
+  // TextEncoderが作った一時バイト列を、成功・失敗にかかわらず最後に上書きする。
+  const passwordBytes = te.encode(password);
+  password = '';
+  try {
+    const material = await crypto.subtle.importKey(
+      'raw',
+      passwordBytes,
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return await crypto.subtle.deriveKey(
+      { name:'PBKDF2', salt, iterations, hash:'SHA-256' },
+      material,
+      { name:'AES-GCM', length:256 },
+      false,
+      ['encrypt','decrypt']
+    );
+  } finally {
+    wipeBytes(passwordBytes);
+  }
 }
 async function encryptVaultState(state, key, salt) {
   const plain = te.encode(JSON.stringify(validateState(state)));
@@ -311,15 +347,34 @@ function parseVaultRecord(raw) {
 }
 async function decryptVaultRecord(raw, password) {
   const record = parseVaultRecord(raw);
-  const key = await derivePasswordKey(password, record.salt, PBKDF2_ITERATIONS);
+  let key;
   let plainBuffer;
+  let succeeded = false;
   try {
-    plainBuffer = await crypto.subtle.decrypt({ name:'AES-GCM', iv:record.iv, additionalData:VAULT_AAD, tagLength:128 }, key, record.data);
+    key = await derivePasswordKey(password, record.salt, PBKDF2_ITERATIONS);
+    password = '';
+    plainBuffer = await crypto.subtle.decrypt(
+      { name:'AES-GCM', iv:record.iv, additionalData:VAULT_AAD, tagLength:128 },
+      key,
+      record.data
+    );
     const plain = new Uint8Array(plainBuffer);
     let parsed;
-    try { parsed = JSON.parse(td.decode(plain)); } finally { plain.fill(0); }
-    return { state:validateState(parsed), key, salt:record.salt };
-  } finally { if (plainBuffer) new Uint8Array(plainBuffer).fill(0); }
+    try {
+      parsed = JSON.parse(td.decode(plain));
+    } finally {
+      wipeBytes(plain);
+    }
+    const state = validateState(parsed);
+    succeeded = true;
+    return { state, key, salt:record.salt };
+  } finally {
+    password = '';
+    wipeBytes(plainBuffer);
+    wipeBytes(record.iv);
+    wipeBytes(record.data);
+    if (!succeeded) wipeBytes(record.salt);
+  }
 }
 
 function enqueueSnapshot(state, key, salt, token, force = false) {
@@ -481,39 +536,72 @@ function startApp(state) {
   resetIdleTimer();
 }
 async function createNewVault() {
-  const password = $('newPassword').value;
-  const confirm = $('newPasswordConfirm').value;
-  if ([...password].length < 16) throw new Error('パスワードは16文字以上を推奨します。');
-  if (password !== confirm) throw new Error('確認用パスワードが一致しません。');
-  activeVaultSalt = crypto.getRandomValues(new Uint8Array(16));
-  activeVaultKey = await derivePasswordKey(password, activeVaultSalt);
-  sessionRecord = await encryptVaultState(Object.fromEntries(SAVED_IDS.map(id => [id,''])), activeVaultKey, activeVaultSalt);
-  $('newPassword').value = ''; $('newPasswordConfirm').value = '';
-  changeRevision = 1; downloadedRevision = -1;
-  startApp(Object.fromEntries(SAVED_IDS.map(id => [id,''])));
+  let password = $('newPassword').value;
+  let confirm = $('newPasswordConfirm').value;
+  try {
+    if ([...password].length < 16) throw new Error('パスワードは16文字以上を推奨します。');
+    if (password !== confirm) throw new Error('確認用パスワードが一致しません。');
+
+    activeVaultSalt = crypto.getRandomValues(new Uint8Array(16));
+    activeVaultKey = await derivePasswordKey(password, activeVaultSalt);
+    sessionRecord = await encryptVaultState(
+      Object.fromEntries(SAVED_IDS.map(id => [id,''])),
+      activeVaultKey,
+      activeVaultSalt
+    );
+    changeRevision = 1;
+    downloadedRevision = -1;
+    startApp(Object.fromEntries(SAVED_IDS.map(id => [id,''])));
+  } catch (error) {
+    wipeBytes(activeVaultSalt);
+    activeVaultSalt = null;
+    activeVaultKey = null;
+    throw error;
+  } finally {
+    password = '';
+    confirm = '';
+    $('newPassword').value = '';
+    $('newPasswordConfirm').value = '';
+  }
 }
 async function openVaultFile() {
   const file = $('vaultFile').files?.[0];
-  if (!file) throw new Error('保管庫ファイルを選択してください。');
-  if (file.size <= 0 || file.size > MAX_VAULT_FILE_BYTES) throw new Error('ファイルサイズが不正です。');
-  const password = $('openPassword').value;
-  const raw = await file.text();
-  const decrypted = await decryptVaultRecord(raw, password);
-  activeVaultKey = decrypted.key;
-  activeVaultSalt = decrypted.salt;
-  sessionRecord = raw;
-  changeRevision = 0; downloadedRevision = 0;
-  $('openPassword').value = ''; $('vaultFile').value = '';
-  startApp(decrypted.state);
+  let password = '';
+  try {
+    if (!file) throw new Error('保管庫ファイルを選択してください。');
+    if (file.size <= 0 || file.size > MAX_VAULT_FILE_BYTES) throw new Error('ファイルサイズが不正です。');
+
+    password = $('openPassword').value;
+    const raw = await file.text();
+    const decrypted = await decryptVaultRecord(raw, password);
+    password = '';
+    activeVaultKey = decrypted.key;
+    activeVaultSalt = decrypted.salt;
+    sessionRecord = raw;
+    changeRevision = 0;
+    downloadedRevision = 0;
+    $('vaultFile').value = '';
+    startApp(decrypted.state);
+  } finally {
+    password = '';
+    $('openPassword').value = '';
+  }
 }
 async function unlockSession() {
-  if (!sessionRecord) throw new Error('このタブ内に解除できる保管庫がありません。保管庫ファイルを開いてください。');
-  const password = $('unlockPassword').value;
-  const decrypted = await decryptVaultRecord(sessionRecord, password);
-  activeVaultKey = decrypted.key;
-  activeVaultSalt = decrypted.salt;
-  $('unlockPassword').value = '';
-  startApp(decrypted.state);
+  let password = '';
+  try {
+    if (!sessionRecord) throw new Error('このタブ内に解除できる保管庫がありません。保管庫ファイルを開いてください。');
+
+    password = $('unlockPassword').value;
+    const decrypted = await decryptVaultRecord(sessionRecord, password);
+    password = '';
+    activeVaultKey = decrypted.key;
+    activeVaultSalt = decrypted.salt;
+    startApp(decrypted.state);
+  } finally {
+    password = '';
+    $('unlockPassword').value = '';
+  }
 }
 async function lockApp(automatic = false) {
   if (!unlocked || locking) return;
@@ -544,6 +632,7 @@ async function lockApp(automatic = false) {
   } catch (error) { saveError = error; }
   unlocked = false;
   activeVaultKey = null;
+  wipeBytes(activeVaultSalt);
   activeVaultSalt = null;
   clearAllFields();
   locking = false;
@@ -748,16 +837,21 @@ async function decryptMessage() {
   } finally { secretBytes?.fill(0); sharedBits?.fill(0); if (plainBuffer) new Uint8Array(plainBuffer).fill(0); }
 }
 async function importBackupFile(file, password) {
-  const token = captureOperation();
-  if (!(file instanceof File) || file.size <= 0 || file.size > MAX_VAULT_FILE_BYTES) throw new Error('保管庫ファイルのサイズが不正です。');
-  const raw = await file.text();
-  const decrypted = await decryptVaultRecord(raw,password);
-  assertOperation(token);
-  // インポート元パスワードで、現在のタブの保管庫鍵は置き換えない。
-  fillSavedState(decrypted.state);
-  scheduleSessionSave();
-  await updateFingerprints();
-  assertOperation(token);
+  try {
+    const token = captureOperation();
+    if (!(file instanceof File) || file.size <= 0 || file.size > MAX_VAULT_FILE_BYTES) throw new Error('保管庫ファイルのサイズが不正です。');
+    const raw = await file.text();
+    const decrypted = await decryptVaultRecord(raw,password);
+    password = '';
+    assertOperation(token);
+    // インポート元パスワードで、現在のタブの保管庫鍵は置き換えない。
+    fillSavedState(decrypted.state);
+    scheduleSessionSave();
+    await updateFingerprints();
+    assertOperation(token);
+  } finally {
+    password = '';
+  }
 }
 
 $('createVaultButton').addEventListener('click', async () => {
@@ -798,7 +892,7 @@ $('importFile').addEventListener('change',event => {
     $('importPassword').focus();
   } else {
     // dialog非対応の旧ブラウザでは標準promptへフォールバック
-    const password = window.prompt('保管庫ファイルのパスワードを入力してください：');
+    let password = window.prompt('保管庫ファイルのパスワードを入力してください：');
     if (password === null) { selectedImportFile = null; return; }
     importBackupFile(file,password).then(() => {
       selectedImportFile = null;
@@ -806,6 +900,8 @@ $('importFile').addEventListener('change',event => {
     }).catch(error => {
       selectedImportFile = null;
       setStatus('saveStatus',error?.name==='OperationError'?'パスワードが違うか、保管庫ファイルが破損しています。':error.message,'error');
+    }).finally(() => {
+      password = '';
     });
   }
 });
@@ -819,7 +915,10 @@ $('confirmImportButton').addEventListener('click',async () => {
     setStatus('saveStatus','暗号化保管庫を読み込みました。現在の保管庫パスワードでタブ内に再暗号化しています。端末に残すにはダウンロードしてください。','success');
   } catch(error) {
     setStatus('importStatus',error?.name==='OperationError'?'パスワードが違うか、保管庫ファイルが破損しています。':error.message,'error');
-  } finally { $('confirmImportButton').disabled = false; }
+  } finally {
+    $('importPassword').value = '';
+    $('confirmImportButton').disabled = false;
+  }
 });
 
 ['pointerdown','keydown','touchstart'].forEach(type => document.addEventListener(type,registerActivity,{passive:true}));
