@@ -135,8 +135,8 @@
 <script>
 'use strict';
 
-// 完全ローカル暗号化ツール。外部通信、CDN、外部JavaScriptは使用しません。
-// ML-KEM-768はブラウザ標準API対応時のみ利用。未対応環境ではP-256 ECDHを明示選択できます。
+// 完全ローカル暗号化ツール。外部通信、CDN、外部JavaScriptは使用しない。
+// ML-KEM-768はブラウザ標準API対応時のみ利用。未対応環境ではP-256 ECDHを明示選択可能。
 const $ = (id) => document.getElementById(id);
 const te = new TextEncoder();
 const td = new TextDecoder('utf-8', { fatal: true });
@@ -162,7 +162,7 @@ let unlocked = false;
 let locking = false;
 let activeVaultKey = null;
 let activeVaultSalt = null;
-let sessionRecord = null;       // 暗号化済みセッションデータのみ保持
+let sessionRecord = null;       // 暗号化済みセッションデータだけを保持
 let sessionRecordQueue = Promise.resolve();
 let saveDebounce = null;
 let idleTimer = null;
@@ -170,7 +170,7 @@ let selectedImportFile = null;
 let fingerprintRevision = 0;
 let changeRevision = 0;
 let downloadedRevision = -1;
-let operationGeneration = 0;    // ロック時に増やし、進行中の処理による画面再表示を防ぐ
+let operationGeneration = 0;    // ロック時に増加させ、進行中の処理による画面再表示を防ぐ
 
 function setStatus(id, message, type = '') {
   const el = $(id);
@@ -420,7 +420,7 @@ async function testMlKem() {
     pubBytes = new Uint8Array(await crypto.subtle.exportKey('raw-public', pair.publicKey));
     seedBytes = new Uint8Array(await crypto.subtle.exportKey('raw-seed', pair.privateKey));
     if (pubBytes.length !== 1184 || seedBytes.length !== 64) return false;
-    // 実際の新規ML-KEM v3形式と同じHKDF導出およびAAD認証まで確認する。
+    // 実際の新規ML-KEM v3形式と同じHKDF導出およびAAD認証まで確認。
     const {sharedKey: senderBase, ciphertext} = await crypto.subtle.encapsulateKey(ALGORITHM, pair.publicKey, 'HKDF', false, ['deriveKey']);
     const receiverBase = await crypto.subtle.decapsulateKey(ALGORITHM, pair.privateKey, ciphertext, 'HKDF', false, ['deriveKey']);
     const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -517,7 +517,7 @@ async function unlockSession() {
 }
 async function lockApp(automatic = false) {
   if (!unlocked || locking) return;
-  // 入力状態を先にローカル変数へ退避し、UIをすぐ隠して新しい処理も止める。
+  // 入力状態を先にローカル変数へ退避、UIをすぐ隠して新しい処理も止める。
   locking = true;
   operationGeneration++;
   if (idleTimer) clearTimeout(idleTimer);
@@ -539,7 +539,7 @@ async function lockApp(automatic = false) {
   try {
     if (saveError) throw saveError;
     if (!key || !salt) throw new Error('保管庫鍵がありません。');
-    // 先行する保存キューの後ろに最新状態を追加する。失敗してもロック自体は継続する。
+    // 先行する保存キューの後ろに最新状態を追加。失敗してもロック自体は継続。
     await enqueueSnapshot(state, key, salt, operationGeneration, true);
   } catch (error) { saveError = error; }
   unlocked = false;
@@ -674,7 +674,7 @@ async function encryptMessage() {
       $('envelope').value = JSON.stringify({format:ENVELOPE_V3,recipientFingerprint:actualFp,keySalt:toB64(keySalt),kemCiphertext:toB64(new Uint8Array(kemCiphertext)),nonce:toB64(nonce),ciphertext:toB64(new Uint8Array(cipher))},null,2);
       setStatus('encStatus','ML-KEM-768 + HKDF + AES-256-GCMで暗号化しました（耐量子方式）。','success');
     } else {
-      // P-256 ECDH互換モード。広いブラウザ互換性を優先する方式で、耐量子ではありません。
+      // P-256 ECDH互換モード。広いブラウザ互換性を優先する方式。耐量子ではない。
       const recipientPublic = await crypto.subtle.importKey('raw',publicBytes,{name:'ECDH',namedCurve:'P-256'},false,[]);
       const ephemeral = await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
       ephemeralPublicBytes = new Uint8Array(await crypto.subtle.exportKey('raw',ephemeral.publicKey));
@@ -824,7 +824,7 @@ $('confirmImportButton').addEventListener('click',async () => {
 
 ['pointerdown','keydown','touchstart'].forEach(type => document.addEventListener(type,registerActivity,{passive:true}));
 window.addEventListener('beforeunload',event => {
-  // ロック状態でも未ダウンロード変更があれば警告する。
+  // ロック状態でも未ダウンロード変更があれば警告。
   if (changeRevision !== downloadedRevision) {
     event.preventDefault();
     event.returnValue = '';
