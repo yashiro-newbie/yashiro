@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111827">
+<title>ローカル暗号化ツール</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 24px 16px;
+  background: #111827;
+  color: #f3f4f6;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+h1 {
+  font-size: 25px;
+  margin-bottom: 8px;
+}
+
+h2 {
+  font-size: 18px;
+  margin-top: 28px;
+}
+
+.description {
+  color: #9ca3af;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.panel {
+  background: #1f2937;
+  border: 1px solid #374151;
+  border-radius: 12px;
+  padding: 20px;
+  margin-top: 18px;
+}
+
+label {
+  display: block;
+  font-size: 14px;
+  margin: 16px 0 7px;
+  font-weight: 600;
+}
+
+input, textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #4b5563;
+  border-radius: 8px;
+  background: #111827;
+  color: #f9fafb;
+  font: inherit;
+}
+
+textarea {
+  min-height: 140px;
+  resize: vertical;
+}
+
+input[type="file"] {
+  padding: 10px;
+}
+
+button {
+  width: 100%;
+  padding: 13px;
+  margin-top: 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #2563eb;
+  color: white;
+  font-size: 15px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+button.secondary {
+  background: #374151;
+}
+
+button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.status {
+  margin-top: 16px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #111827;
+  color: #d1d5db;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.warning {
+  color: #fbbf24;
+}
+
+footer {
+  margin-top: 28px;
+  color: #9ca3af;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid #374151;
+  margin: 26px 0;
+}
+</style>
+</head>
+
+<body>
+<main>
+
+<h1>ローカル暗号化ツール</h1>
+
+<p class="description">
+パスワードを使って文字列を暗号化し、
+JSONファイルとして保存できます。<br>
+復号には暗号化時と同じパスワードが必要です。
+</p>
+
+<div class="panel">
+
+<h2>① 暗号化</h2>
+
+<label for="plainText">暗号化する文字列</label>
+<textarea id="plainText"
+  placeholder="ここに暗号化したい文字列を入力"></textarea>
+
+<label for="encryptPassword">パスワード</label>
+<input id="encryptPassword"
+  type="password"
+  autocomplete="new-password"
+  placeholder="暗号化用パスワード">
+
+<button id="encryptButton">
+暗号化してJSONをダウンロード
+</button>
+
+<hr>
+
+<h2>② 復号</h2>
+
+<label for="jsonFile">暗号化JSONファイル</label>
+<input id="jsonFile" type="file" accept=".json,application/json">
+
+<label for="decryptPassword">パスワード</label>
+<input id="decryptPassword"
+  type="password"
+  autocomplete="off"
+  placeholder="復号用パスワード">
+
+<button id="decryptButton">
+JSONを読み込んで復号
+</button>
+
+<label for="result">復号結果</label>
+<textarea id="result"
+  readonly
+  placeholder="復号した文字列がここに表示されます"></textarea>
+
+<button id="copyButton" class="secondary">
+復号結果をコピー
+</button>
+
+<button id="clearButton" class="secondary">
+入力内容をクリア
+</button>
+
+<div id="status" class="status">
+準備完了
+</div>
+
+</div>
+
+<footer>
+<strong>暗号化仕様</strong><br>
+・鍵導出：PBKDF2 / SHA-256<br>
+・反復回数：600,000回<br>
+・暗号化：AES-256-GCM<br>
+・Salt：ランダム16バイト<br>
+・IV：ランダム12バイト<br>
+・認証タグ：128ビット<br>
+<br>
+暗号化・復号処理はブラウザ内で実行されます。
+パスワードや平文をサーバーへ送信する機能はありません。
+<br><br>
+注意：暗号化JSONとパスワードの両方を失うと、
+元の文字列を復元できません。
+</footer>
+
+</main>
+
+<script>
+"use strict";
+
+const FORMAT = "LOCAL-STRING-ENCRYPTION";
+const VERSION = 1;
+const ITERATIONS = 600000;
+const AAD = new TextEncoder().encode(
+  "local-string-encryption|v1"
+);
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", {
+  fatal: true
+});
+
+const $ = id => document.getElementById(id);
+
+const encryptButton = $("encryptButton");
+const decryptButton = $("decryptButton");
+const statusBox = $("status");
+
+function setStatus(message) {
+  statusBox.textContent = message;
+}
+
+function setBusy(busy) {
+  encryptButton.disabled = busy;
+  decryptButton.disabled = busy;
+}
+
+function randomBytes(length) {
+  return crypto.getRandomValues(new Uint8Array(length));
+}
+
+function toBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(
+      ...bytes.subarray(i, i + chunkSize)
+    );
+  }
+
+  return btoa(binary);
+}
+
+function fromBase64(value, expectedLength) {
+  if (typeof value !== "string" ||
+      value.length > 20 * 1024 * 1024 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new Error("Base64形式が不正です。");
+  }
+
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+
+  if (expectedLength !== undefined &&
+      bytes.length !== expectedLength) {
+    throw new Error("データの長さが不正です。");
+  }
+
+  return bytes;
+}
+
+async function deriveKey(password, salt) {
+  const passwordBytes = encoder.encode(password);
+
+  const material = await crypto.subtle.importKey(
+    "raw",
+    passwordBytes,
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+
+  passwordBytes.fill(0);
+
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: salt,
+      iterations: ITERATIONS,
+      hash: "SHA-256"
+    },
+    material,
+    {
+      name: "AES-GCM",
+      length: 256
+    },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+function validatePassword(password) {
+  if (!password) {
+    throw new Error("パスワードを入力してください。");
+  }
+
+  if (encoder.encode(password).length > 1024) {
+    throw new Error("パスワードが長すぎます。");
+  }
+}
+
+function downloadJson(filename, data) {
+  const blob = new Blob(
+    [JSON.stringify(data, null, 2)],
+    { type: "application/json" }
+  );
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = filename;
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function encryptText() {
+  const plaintext = $("plainText").value;
+  const password = $("encryptPassword").value;
+
+  validatePassword(password);
+
+  if (!plaintext) {
+    throw new Error("暗号化する文字列を入力してください。");
+  }
+
+  const plaintextBytes = encoder.encode(plaintext);
+
+  if (plaintextBytes.length > 5 * 1024 * 1024) {
+    throw new Error("文字列が大きすぎます。上限は5MBです。");
+  }
+
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+
+  const key = await deriveKey(password, salt);
+
+  const encrypted = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv: iv,
+      additionalData: AAD,
+      tagLength: 128
+    },
+    key,
+    plaintextBytes
+  );
+
+  const record = {
+    format: FORMAT,
+    version: VERSION,
+    kdf: "PBKDF2-SHA-256",
+    iterations: ITERATIONS,
+    cipher: "AES-256-GCM",
+    tagLength: 128,
+    salt: toBase64(salt),
+    iv: toBase64(iv),
+    data: toBase64(new Uint8Array(encrypted))
+  };
+
+  downloadJson("encrypted-data.json", record);
+
+  $("encryptPassword").value = "";
+  plaintextBytes.fill(0);
+
+  setStatus(
+    "暗号化に成功しました。\n" +
+    "JSONファイルをダウンロードしました。"
+  );
+}
+
+function validateRecord(record) {
+  if (!record || typeof record !== "object" ||
+      Array.isArray(record)) {
+    throw new Error("JSONの形式が不正です。");
+  }
+
+  if (
+    record.format !== FORMAT ||
+    record.version !== VERSION ||
+    record.kdf !== "PBKDF2-SHA-256" ||
+    record.iterations !== ITERATIONS ||
+    record.cipher !== "AES-256-GCM" ||
+    record.tagLength !== 128
+  ) {
+    throw new Error("対応していないJSON形式です。");
+  }
+
+  if (
+    typeof record.data !== "string" ||
+    record.data.length > 15 * 1024 * 1024
+  ) {
+    throw new Error("暗号化データのサイズが不正です。");
+  }
+}
+
+async function decryptText() {
+  const file = $("jsonFile").files[0];
+  const password = $("decryptPassword").value;
+
+  validatePassword(password);
+
+  if (!file) {
+    throw new Error("JSONファイルを選択してください。");
+  }
+
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error("JSONファイルが大きすぎます。");
+  }
+
+  const raw = await file.text();
+
+  let record;
+
+  try {
+    record = JSON.parse(raw);
+  } catch {
+    throw new Error("JSONファイルを読み込めません。");
+  }
+
+  validateRecord(record);
+
+  const salt = fromBase64(record.salt, 16);
+  const iv = fromBase64(record.iv, 12);
+  const encrypted = fromBase64(record.data);
+
+  if (encrypted.length < 16 ||
+      encrypted.length > 6 * 1024 * 1024 + 16) {
+    throw new Error("暗号化データのサイズが不正です。");
+  }
+
+  const key = await deriveKey(password, salt);
+
+  const decrypted = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: iv,
+      additionalData: AAD,
+      tagLength: 128
+    },
+    key,
+    encrypted
+  );
+
+  let plaintext;
+
+  try {
+    plaintext = decoder.decode(decrypted);
+  } finally {
+    new Uint8Array(decrypted).fill(0);
+  }
+
+  $("result").value = plaintext;
+  $("decryptPassword").value = "";
+
+  setStatus("復号に成功しました。");
+}
+
+encryptButton.addEventListener("click", async () => {
+  setBusy(true);
+  setStatus("暗号化しています...");
+
+  try {
+    if (!window.crypto ||
+        !crypto.subtle ||
+        !crypto.getRandomValues) {
+      throw new Error(
+        "Web Crypto APIが利用できません。HTTPSのGitHub Pagesで開いてください。"
+      );
+    }
+
+    await encryptText();
+  } catch (error) {
+    setStatus("暗号化エラー：\n" + error.message);
+  } finally {
+    setBusy(false);
+  }
+});
+
+decryptButton.addEventListener("click", async () => {
+  setBusy(true);
+  $("result").value = "";
+  setStatus("復号しています...");
+
+  try {
+    if (!window.crypto ||
+        !crypto.subtle ||
+        !crypto.getRandomValues) {
+      throw new Error(
+        "Web Crypto APIが利用できません。HTTPSのGitHub Pagesで開いてください。"
+      );
+    }
+
+    await decryptText();
+  } catch (error) {
+    $("result").value = "";
+
+    if (error.name === "OperationError") {
+      setStatus(
+        "復号できませんでした。\n" +
+        "パスワードが違うか、JSONが改変・破損しています。"
+      );
+    } else {
+      setStatus("復号エラー：\n" + error.message);
+    }
+  } finally {
+    setBusy(false);
+  }
+});
+
+$("copyButton").addEventListener("click", async () => {
+  const result = $("result").value;
+
+  if (!result) {
+    setStatus("コピーする復号結果がありません。");
+    return;
+  }
+
+  try {
+    await navigator.clipboard.writeText(result);
+    setStatus("復号結果をコピーしました。");
+  } catch {
+    setStatus(
+      "コピーできませんでした。結果欄から手動でコピーしてください。"
+    );
+  }
+});
+
+$("clearButton").addEventListener("click", () => {
+  $("plainText").value = "";
+  $("encryptPassword").value = "";
+  $("decryptPassword").value = "";
+  $("jsonFile").value = "";
+  $("result").value = "";
+
+  setStatus("入力内容をクリアしました。");
+});
+</script>
+
+</body>
+</html>
